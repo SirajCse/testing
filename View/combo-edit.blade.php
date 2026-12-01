@@ -303,7 +303,7 @@
             .combo-app .ct th,.combo-app .cl,.combo-app .sec-t,.combo-app .sec-t small,.combo-app .so-grid label,.combo-app .seg button,.combo-app .cmb-chip,.combo-app .cmb-chip small,.combo-app .pill,.combo-app .kpi span,.combo-app .kpi b,.combo-app .sb-s,.combo-app .sb-sel,.combo-app .sb-sel a,.combo-app .sb-flt button,.combo-app .sb-flt a,.combo-app .sb-cat,.combo-app kbd{font-size:12px!important}
             .combo-app{--p:#1f5fbf;--pd:#174a96;--ps:#e9f1fc;--ink:#0b1f3a;--mut:#5b6b82;--bd:#d9e1ec;--bg:#f1f4f9;--ok:#168a4a;--warn:#c9730a;--bad:#c23030}
             .combo-app{font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:#1c2b42;-webkit-font-smoothing:antialiased}
-            .combo-app *{scrollbar-width:thin;scrollbar-color:#c3cddc transparent}
+            .combo-app *{scrollbar-width:auto;scrollbar-color: #1f5fbf transparent}
             .combo-app :focus-visible{outline:2px solid var(--p);outline-offset:2px}
             .combo-app .top{padding:10px 20px}
             .combo-app .av{background:linear-gradient(135deg,var(--p),var(--pd));color:#fff}
@@ -966,8 +966,8 @@
                     var sign=S.sign==='test'
                         ? '<div class="sec sg-row sgc"><div class="sg-main"><div class="sec-t"><i class="fas fa-signature"></i>Sign-off<small>auto-applied · change only if needed</small></div><div class="sg-sum" id="sgs'+t.id+'">'+sgSum({p:t.sp,r:t.sr,a:t.sa})+'<a data-act="sgedit">Change</a></div><div class="sg-edit">'+signGrid({v:{p:t.sp,r:t.sr,a:t.sa},attr:function(k){return 'data-t="'+t.id+'" data-tf="'+map[k]+'"'}})+'<div class="text-right mt-2"><a data-act="sgedit" class="lnk">Done</a></div></div></div>'+dn+'</div>'
                         : S.sign==='cat'
-                          ? '<div class="sec sg-row"><div class="so-lock" style="flex:1"><i class="fas fa-layer-group"></i>Signed category-wise under <b>'+esc(t.cat)+'</b><a data-act="gocat" data-cat="'+esc(t.cat)+'">Edit category sign-off ↓</a></div>'+dn+'</div>'
-                          : ''; /* hide: no sign-off UI, saved values stay as-is */
+                            ? '<div class="sec sg-row"><div class="so-lock" style="flex:1"><i class="fas fa-layer-group"></i>Signed category-wise under <b>'+esc(t.cat)+'</b><a data-act="gocat" data-cat="'+esc(t.cat)+'">Edit category sign-off ↓</a></div>'+dn+'</div>'
+                            : ''; /* hide: no sign-off UI, saved values stay as-is */
                     /* v26: a test whose config carries custom_js (formula or registry key) gets the
                        data-custom-js attribute + the classes test-custom-function.js resolves
                        (.test-card / .test-header / .test-validation-badge). Tests without custom_js
