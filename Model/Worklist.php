@@ -41,8 +41,8 @@ class Worklist extends BaseModel
 
         // Sample fields
         'sample_type',
-        'tube_type',
-        'timing',
+        'tube_type',            // KEPT — needed (normalize 2026-12-01 keeps the column)
+        'timing',               // KEPT — needed (normalize 2026-12-01 keeps the column)
 
         // Worklist fields
         'priority',
@@ -53,12 +53,19 @@ class Worklist extends BaseModel
         'completed_at',
         'pushed_at',
 
+        // Normalize migration 2026-12-01 — NEW columns
+        'device_model',         // denormalized analyzer model (written at fan-out)
+        'locked_by',            // lock owner (channel/worker that claimed the row)
+        'locked_at',            // lock time
+        'last_synced_at',       // last LIS ↔ analyzer sync (pull/push/result)
+
         // Multi-version result pointer (lis_results)
         'latest_result_id',     // NEW — newest lis_results(id) for this row
         'result_count',         // NEW — how many result versions exist
         'source',               // NEW — fanout | manual | mirth | recheck
 
-        // Legacy fields (backward compatibility)
+        // KEPT (needed): suffix, tube_type, timing — tube identity + Mirth OML
+        // payload. The 2026-12-01 normalize migration keeps ALL THREE columns.
         'suffix',
         'test_sample_id',
 
@@ -72,6 +79,8 @@ class Worklist extends BaseModel
         'started_at' => 'datetime',
         'completed_at' => 'datetime',
         'pushed_at' => 'datetime',
+        'locked_at' => 'datetime',      // NEW — normalize migration 2026-12-01
+        'last_synced_at' => 'datetime', // NEW — normalize migration 2026-12-01
         'result_count' => 'integer',
         'patient_age' => 'integer',
     ];
@@ -249,7 +258,11 @@ class Worklist extends BaseModel
         if ($isCompletedElsewhere) {
             self::where('test_sample_item_id', $this->test_sample_item_id)
                 ->where('status', '!=', self::STATUS_COMPLETED)
-                ->update(['status' => self::STATUS_LOCKED]);
+                ->update([
+                    'status' => self::STATUS_LOCKED,
+                    'locked_by' => 'completed-elsewhere',   // NEW — normalize migration 2026-12-01
+                    'locked_at' => now(),
+                ]);
             return false;
         }
 
@@ -265,12 +278,18 @@ class Worklist extends BaseModel
 
             $this->status = self::STATUS_PROCESSING;
             $this->started_at = now();
+            $this->locked_by = 'machine:'.$this->machine_id;   // NEW — claimed by this machine's channel
+            $this->locked_at = now();
             $this->save();
 
             self::where('test_sample_item_id', $this->test_sample_item_id)
                 ->where('id', '!=', $this->id)
                 ->where('status', self::STATUS_PENDING)
-                ->update(['status' => self::STATUS_LOCKED]);
+                ->update([
+                    'status' => self::STATUS_LOCKED,
+                    'locked_by' => 'machine:'.$this->machine_id,   // NEW — lock owner
+                    'locked_at' => now(),
+                ]);
 
             return true;
         });
@@ -290,7 +309,11 @@ class Worklist extends BaseModel
             self::where('test_sample_item_id', $this->test_sample_item_id)
                 ->where('id', '!=', $this->id)
                 ->whereIn('status', [self::STATUS_PENDING, self::STATUS_PROCESSING])
-                ->update(['status' => self::STATUS_LOCKED]);
+                ->update([
+                    'status' => self::STATUS_LOCKED,
+                    'locked_by' => 'completed-elsewhere',   // NEW — lock owner
+                    'locked_at' => now(),
+                ]);
 
             if ($this->lab_test_id) {
                 LabTest::where('id', $this->lab_test_id)->update([
@@ -317,12 +340,15 @@ class Worklist extends BaseModel
         $this->status = self::STATUS_PENDING;
         $this->started_at = null;
         $this->completed_at = null;
+        $this->locked_by = null;    // NEW — release the lock
+        $this->locked_at = null;
         return $this->save();
     }
 
     public function markAsPushed(): bool
     {
         $this->pushed_at = now();
+        $this->last_synced_at = now();   // NEW — pushing to the analyzer is a sync event
         return $this->save();
     }
 
@@ -457,11 +483,15 @@ class Worklist extends BaseModel
 
     public function getTubeTypeAttribute(): ?string
     {
+        // Derived from the tube first, worklists.tube_type column as fallback
+        // (column KEPT by the 2026-12-01 normalize migration).
         return $this->testSampleItem?->testSample?->tube_type ?? $this->tube_type;
     }
 
     public function getTimingAttribute(): ?string
     {
+        // Derived from the tube first, worklists.timing column as fallback
+        // (column KEPT by the 2026-12-01 normalize migration).
         return $this->testSampleItem?->testSample?->timing ?? $this->timing;
     }
 
@@ -557,7 +587,7 @@ class Worklist extends BaseModel
         return [
             'id' => $this->machine_id,
             'name' => $this->machine?->display_name,
-            'device_model' => $this->machine?->device_model,
+            'device_model' => $this->device_model ?? $this->machine?->device_model,   // denormalized column first (2026-12-01)
         ];
     }
 
@@ -615,7 +645,7 @@ class Worklist extends BaseModel
             'machine' => [
                 'id' => $this->machine_id,
                 'name' => $this->machine?->display_name,
-                'device_model' => $this->machine?->device_model,
+                'device_model' => $this->device_model ?? $this->machine?->device_model,   // denormalized (2026-12-01)
             ],
 
             // Status
@@ -629,6 +659,8 @@ class Worklist extends BaseModel
             'started_at' => $this->started_at?->toISOString(),
             'completed_at' => $this->completed_at?->toISOString(),
             'pushed_at' => $this->pushed_at?->toISOString(),
+            'locked_at' => $this->locked_at?->toISOString(),      // NEW — normalize 2026-12-01
+            'last_synced_at' => $this->last_synced_at?->toISOString(),   // NEW — normalize 2026-12-01
 
             // Result pointer + lifecycle (replaces parameters/result_data blobs)
             'machine_mapping_id' => $this->machine_mapping_id,

@@ -1,0 +1,109 @@
+-- ================= 0. PRE-CHECK (fix/delete offenders before step 3) =================
+SELECT COUNT(*) bad_lis FROM lis_worklists
+WHERE machine_id IS NULL OR lab_receipt_id IS NULL OR lab_test_id IS NULL OR test_id IS NULL;
+SELECT COUNT(*) no_receipt FROM lis_worklists l
+LEFT JOIN lab_receipts r ON r.id = l.lab_receipt_id WHERE r.id IS NULL;
+SELECT MAX(CHAR_LENGTH(status)), MAX(CHAR_LENGTH(priority)), MAX(CHAR_LENGTH(patient_gender)) FROM worklists;
+SHOW INDEX FROM worklists WHERE Column_name IN ('suffix','tube_type','timing');  -- drop these indexes first
+
+-- ================= 1. lis_worklists PREP =================
+UPDATE lis_worklists SET id = laravel_id WHERE laravel_id IS NOT NULL;  -- keep link: lis.id = worklists.id
+
+ALTER TABLE lis_worklists
+  ADD COLUMN tenant_id        UUID NULL,
+  ADD COLUMN result_count     INT NOT NULL DEFAULT 0,
+  ADD COLUMN cancelled_reason VARCHAR(255) NULL,
+  ADD COLUMN locked_at        TIMESTAMP NULL,
+  ADD COLUMN started_at       TIMESTAMP NULL,
+  ADD COLUMN completed_at     TIMESTAMP NULL,
+  ADD COLUMN pushed_at        TIMESTAMP NULL,
+  CHANGE result_id latest_result_id UUID NULL,
+  DROP COLUMN laravel_id;
+
+UPDATE lis_worklists l JOIN lab_receipts r ON r.id = l.lab_receipt_id SET l.tenant_id = r.tenant_id;
+UPDATE lis_worklists SET patient_id = NULL
+  WHERE patient_id IS NOT NULL
+    AND patient_id NOT REGEXP '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$';
+UPDATE lis_worklists SET result_count = 1 WHERE latest_result_id IS NOT NULL;
+UPDATE lis_worklists SET source = 'fanout' WHERE source = 'laravel';
+
+-- ================= 2. worklists PREP =================
+ALTER TABLE worklists
+  DROP COLUMN suffix,
+  DROP COLUMN tube_type,
+  DROP COLUMN timing,
+  ADD COLUMN device_model   VARCHAR(100) NULL,
+  ADD COLUMN locked_by      VARCHAR(100) NULL,
+  ADD COLUMN locked_at      TIMESTAMP    NULL,
+  ADD COLUMN last_synced_at TIMESTAMP    NULL;
+
+-- ================= 3. NORMALIZE — run identically on BOTH (swap table name) =================
+ALTER TABLE worklists   -- then repeat with: ALTER TABLE lis_worklists
+  MODIFY id                  UUID         NOT NULL DEFAULT uuid_v7()  COMMENT 'Row id' FIRST,
+  MODIFY tenant_id           UUID         NOT NULL                    COMMENT 'Tenant scope' AFTER id,
+  MODIFY device_model        VARCHAR(100) NULL                        COMMENT 'Analyzer model' AFTER tenant_id,
+  MODIFY machine_id          UUID         NOT NULL                    COMMENT 'Machine FK' AFTER device_model,
+  MODIFY machine_mapping_id  UUID         NULL                        COMMENT 'Test-machine mapping FK' AFTER machine_id,
+  MODIFY barcode             VARCHAR(191) NULL                        COMMENT 'Sample/tube barcode' AFTER machine_mapping_id,
+  MODIFY receipt_barcode     VARCHAR(191) NULL                        COMMENT 'Receipt barcode' AFTER barcode,
+  MODIFY lab_receipt_id      UUID         NOT NULL                    COMMENT 'Lab receipt FK' AFTER receipt_barcode,
+  MODIFY lab_test_id         UUID         NOT NULL                    COMMENT 'Lab test FK' AFTER lab_receipt_id,
+  MODIFY test_sample_id      UUID         NULL                        COMMENT 'Test sample FK' AFTER lab_test_id,
+  MODIFY test_sample_item_id UUID         NULL                        COMMENT 'Test sample item FK' AFTER test_sample_id,
+  MODIFY test_id             UUID         NOT NULL                    COMMENT 'Test master FK' AFTER test_sample_item_id,
+  MODIFY patient_id          UUID         NULL                        COMMENT 'Patient FK' AFTER test_id,
+  MODIFY patient_name        VARCHAR(255) NOT NULL                    COMMENT 'Patient name' AFTER patient_id,
+  MODIFY patient_age         INT(11)      NULL                        COMMENT 'Age' AFTER patient_name,
+  MODIFY patient_gender      VARCHAR(20)  NOT NULL                    COMMENT 'Gender' AFTER patient_age,
+  MODIFY test_code           VARCHAR(100) NOT NULL                    COMMENT 'Analyzer test code' AFTER patient_gender,
+  MODIFY test_name           VARCHAR(255)
+  
+  
+  
+  
+  
+  
+ =============================
+ Table: test_samples
+ 
+id	uuid [uuid_v7()]	
+lab_receipt_id	uuid	
+patient_id	uuid	
+product_id	uuid NULL	
+sample	varchar(100) [Serum]	
+quantity	int(11) [1]	
+barcode	varchar(191)	
+barcode_source	varchar(191) [system]	
+barcode_verified	tinyint(1) NULL	
+shared_from_tenant_barcode	varchar(191) NULL	
+tube_type	varchar(150) NULL	
+timing	varchar(191) NULL	
+note	text NULL	
+created_by	uuid NULL	
+created_at	timestamp NULL	
+updated_at	timestamp NULL	
+tenant_id	uuid NULL
+
+
+removed
+collected_by	uuid NULL	
+collected_at	timestamp NULL	
+tube_sequence	tinyint(4) [1]	
+
+======================================
+
+test_sample_items
+
+id	uuid [uuid_v7()]	
+tenant_id	uuid NULL	
+test_sample_id	uuid NULL	
+lab_test_id	uuid	
+test_id	uuid NULL	
+status	varchar(191) [pending]	
+notes	text NULL	
+
+collected_by	uuid NULL	
+collected_at	timestamp NULL	
+created_at	timestamp NULL	
+updated_at	timestamp NULL	
+deleted_at	timestamp NULL	

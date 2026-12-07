@@ -1381,7 +1381,7 @@ class MachineController extends Controller
      * Export a machine‑level configuration using the stored component codes
      * from each test mapping's parameters.
      */
-    public function exportMachineConfig($machineId)
+    public function exportMachineConfigOld($machineId)
     {
         $machine = Machine::with('testMappings')->findOrFail($machineId);
 
@@ -1407,6 +1407,7 @@ class MachineController extends Controller
 
             // Iterate over components (same order as mapping)
             foreach ($components as $index => $comp) {
+
                 // Get the corresponding code and ID from mapping
                 $code = $mappingKeys[$index] ?? null;
                 $id = $componentIds[$index] ?? null;
@@ -1416,14 +1417,11 @@ class MachineController extends Controller
                     $code = Str::slug($comp['name'] ?? 'unknown', '_');
                 }
 
-                // If we have an ID, use it; otherwise generate a temporary one
-                if (empty($id)) {
-                    $id = (string) Str::uuid7(); // fallback, but ideally mapping provides it
-                }
-
                 // Build component data with ID and code
                 $componentData = [
                     'id' => $id,
+                    'component_id' => $comp['component_id'] ?? $id ?? null,
+                    'test_id' => $comp['test_id'] ?? $mapping['test_id'] ?? null,
                     'code' => $code,
                     'name' => $comp['name'] ?? 'Unknown',
                     'unit' => $comp['unit'] ?? null,
@@ -1464,23 +1462,24 @@ class MachineController extends Controller
         foreach ($grouped as $key => $compList) {
             $ids = array_column($compList, 'id');
             $mapping[$key] = $ids;
-
             // Use first component for metadata
-            $first = $compList[0];
+            $compData = $compList[0];
             $compArray = [
-                'name' => $first['name'],
+                'name' => $compData['name'],
                 'code' => $key,
-                'unit' => $first['unit'],
-                'ref_range' => $first['ref_range'],
-                'order' => $first['order'],
-                'functions' => $first['functions'],
+                'unit' => $compData['unit'],
+                'ref_range' => $compData['ref_range'],
+                'order' => $compData['order'],
+                'component_id' => $compData['component_id'],
+                'test_id' => $compData['test_id'],
+                'functions' => $compData['functions'],
             ];
 
-            if (isset($first['is_opinion'])) {
-                $compArray['is_opinion'] = $first['is_opinion'];
+            if (isset($compData['is_opinion'])) {
+                $compArray['is_opinion'] = $compData['is_opinion'];
             }
-            if (isset($first['depends_on'])) {
-                $compArray['depends_on'] = $first['depends_on'];
+            if (isset($compData['depends_on'])) {
+                $compArray['depends_on'] = $compData['depends_on'];
             }
 
             $components[] = $compArray;
@@ -1504,10 +1503,115 @@ class MachineController extends Controller
             ]);
     }
 
+    public function exportMachineConfig($machineId)
+    {
+        $machine = Machine::with('testMappings')->findOrFail($machineId);
+
+        $activeMappings = $machine->testMappings()->where('is_active', true)->get();
+
+        $rows = []; // internal only: keyed by identity hash to merge duplicates
+
+        foreach ($activeMappings as $mapping) {
+            $params = $mapping->parameters;
+            if (is_string($params)) {
+                $params = json_decode($params, true);
+            }
+            $params = $params ?? [];
+
+            if (empty($params['components'])) {
+                continue;
+            }
+
+            // Only used for old records that have no code/component_id inside components
+            $mappingKeys = array_keys($params['mapping'] ?? []);
+            $componentIds = array_values($params['mapping'] ?? []);
+
+            foreach ($params['components'] as $index => $comp) {
+                // code: from the component, then old mapping position, then name
+                $code = $comp['code'] ?? $mappingKeys[$index] ?? null;
+                if (empty($code)) {
+                    $code = Str::slug($comp['name'] ?? 'unknown', '_');
+                }
+
+                $name = $comp['name'] ?? 'Unknown';
+                $unit = $comp['unit'] ?? null;
+                $suffix = $comp['suffix'] ?? null;
+                $functions = $comp['functions'] ?? [];
+
+                // Same code but different suffix/name/unit/functions = different item
+                $identity = md5(json_encode([$code, $suffix, $name, $unit, $functions]));
+
+                if (! isset($rows[$identity])) {
+                    $rows[$identity] = [
+                        'name' => $name,
+                        'code' => $code,
+                        'suffix' => $suffix,
+                        'channel' => $comp['channel'] ?? null,
+                        'unit' => $unit,
+                        'ref_range' => $comp['ref_range'] ?? null,
+                        'order' => $comp['order'] ?? 999,
+                        'functions' => $functions,
+                        'targets' => [],
+                    ];
+
+                    if (isset($comp['is_opinion'])) {
+                        $rows[$identity]['is_opinion'] = $comp['is_opinion'];
+                    }
+                    if (isset($comp['depends_on'])) {
+                        $rows[$identity]['depends_on'] = $comp['depends_on'];
+                    }
+                }
+
+                // component_id: saved in component > old "id" > mapping by code > mapping by position
+                $componentId = $comp['component_id']
+                    ?? $comp['id']
+                    ?? ($params['mapping'][$code] ?? null)
+                    ?? ($componentIds[$index] ?? null);
+
+                // test_id can be one value or a list: one pair per test
+                $testIds = (array) ($comp['test_id'] ?? $mapping->test_id ?? []);
+
+                foreach ($testIds ?: [null] as $testId) {
+                    $pair = ['test_id' => $testId, 'component_id' => $componentId];
+
+                    if (! in_array($pair, $rows[$identity]['targets'], true)) {
+                        $rows[$identity]['targets'][] = $pair;
+                    }
+                }
+            }
+        }
+
+        if (empty($rows)) {
+            return response()->json([
+                'error' => 'No active tests with components found for this machine',
+                'data' => $activeMappings,
+            ], 404);
+        }
+
+        $components = array_values($rows);
+        usort($components, fn ($a, $b) => $a['order'] <=> $b['order']);
+
+        $config = [
+            'machine_id' => $machine->id,
+            'api_key' => $machine->api_key,
+            'directional' => $machine->directional ?? 'unidirectional',
+            'sample_type' => 'serum',
+            'components' => $components,
+        ];
+
+        $filename = "machine_config_{$machine->id}.json";
+
+        return response()->json($config)
+            ->withHeaders([
+                'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+                'Content-Type' => 'application/json',
+            ]);
+    }
+
     /**
      * Generate default test parameters (including mapping) for Mirth integration.
      */
-    public function getTestDefaultParameters($machineId, $testId)
+    public function getTestDefaultParametersOld($machineId, $testId)
     {
         $tenantId = auth()->user()->tenant_id;
 
@@ -1538,6 +1642,8 @@ class MachineController extends Controller
 
             $comp = [
                 'id' => $component->id,
+                'component_id' => $component->id,
+                'test_id' => $component->test_id,
                 'name' => $component->name,
                 'code' => $mapKey,
                 'unit' => $component->resolvedUnit() ?? $component->unit,
@@ -1603,8 +1709,7 @@ class MachineController extends Controller
             $components[] = $comp;
         }
 
-        $isMultiComponent = count($components) > 1
-            || collect($components)->contains(fn ($c) => ! empty($c['is_opinion']));
+        $isMultiComponent = count($components) > 1 || collect($components)->contains(fn ($c) => ! empty($c['is_opinion']));
 
         // Build final parameters array
         $parameters = [
@@ -1629,6 +1734,101 @@ class MachineController extends Controller
             if (isset($mainComp['functions'])) {
                 $parameters['functions'] = $mainComp['functions'];
             }
+        }
+
+        return response()->json([
+            'success' => true,
+            'parameters' => $parameters,
+            'parameters_json' => json_encode($parameters, JSON_PRETTY_PRINT),
+        ]);
+    }
+
+    public function getTestDefaultParameters($machineId, $testId)
+    {
+        $tenantId = auth()->user()->tenant_id;
+
+        $test = Test::with([
+            'components' => function ($q) use ($tenantId) {
+                $q->select(
+                    'id', 'test_id', 'name', 'type', 'unit', 'order', 'hide')->with([
+                    'override' => fn ($o) => $o->where('tenant_id', $tenantId),
+                ]);
+            },
+        ])->findOrFail($testId);
+
+        $machine = Machine::findOrFail($machineId);
+
+        $components = [];
+        $mapping = [];
+
+        foreach ($test->components as $component) {
+
+            // Respect tenant override: status = 0 (disabled) or hide = 1 (hidden)
+            if ($component->isHiddenForTenant()) {
+                continue;
+            }
+
+            $mapKey = ! empty($component->code) ? $component->code : Str::slug($component->name, '_');
+
+            // Kept only for old readers. Overwrites if two components share a code.
+            $mapping[$mapKey] = $component->id;
+
+            $comp = [
+                'component_id' => $component->id,
+                'test_id' => $component->test_id,
+                'name' => $component->name,
+                'code' => $mapKey,
+                'suffix' => $component->suffix ?? null,
+                'channel' => $component->channel ?? null,
+                'unit' => $component->resolvedUnit() ?? $component->unit,
+                'ref_range' => $component->ref_range,
+                'decimal_places' => $component->decimal_places ?? 2,
+                'order' => $component->order,
+                'functions' => [],
+            ];
+
+            // Only function: round (for numeric, non-opinion components)
+            if (($component->decimal_places ?? 2) > 0 && ! $component->is_opinion) {
+                $comp['functions'][] = [
+                    'name' => 'round',
+                    'params' => ['decimal' => $component->decimal_places ?? 2],
+                ];
+            }
+
+            // Extra flags
+            if ($component->is_opinion) {
+                $comp['is_opinion'] = true;
+            }
+            if ($component->depends_on) {
+                $comp['depends_on'] = $component->depends_on;
+            }
+
+            $components[] = $comp;
+        }
+
+        $isMultiComponent = count($components) > 1
+            || collect($components)->contains(fn ($c) => ! empty($c['is_opinion']));
+
+        $parameters = [
+            'test_id' => $test->id,
+            'machine_id' => $machine->id,
+            'api_key' => $machine->api_key,
+            'directional' => $machine->directional ?? 'unidirectional',
+            'is_multi_component' => $isMultiComponent,
+            'test_name' => $test->name,
+            'test_code' => $test->short_name ?? '',
+            'sample_type' => 'serum',
+            'mapping' => $mapping,
+            'components' => $components,
+        ];
+
+        // For single-component tests, flatten some fields for convenience
+        if (! $isMultiComponent && count($components) == 1) {
+            $mainComp = $components[0];
+            $parameters['unit'] = $mainComp['unit'];
+            $parameters['reference_range'] = $mainComp['ref_range'];
+            $parameters['decimal_places'] = $mainComp['decimal_places'];
+            $parameters['functions'] = $mainComp['functions'];
         }
 
         return response()->json([
